@@ -86,6 +86,7 @@ void            panic(char*) __attribute__((noreturn));
 void            printfinit(void);
 
 // proc.c
+void            proc_freekernelpt(pagetable_t);
 int             cpuid(void);
 void            exit(int);
 int             fork(void);
@@ -158,6 +159,9 @@ void            uartputc_sync(int);
 int             uartgetc(void);
 
 // vm.c
+void            proc_inithart(pagetable_t);
+pagetable_t     proc_kpt_init(void);
+void            uvmmap(pagetable_t, uint64, uint64, uint64, int);
 void            vmprint(pagetable_t);
 void            kvminit(void);
 void            kvminithart(void);

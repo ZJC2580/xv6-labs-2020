@@ -34,12 +34,13 @@ procinit(void)
       // Allocate a page for the process's kernel stack.
       // Map it high in memory, followed by an invalid
       // guard page.
-      char *pa = kalloc();
-      if(pa == 0)
-        panic("kalloc");
-      uint64 va = KSTACK((int) (p - proc));
-      kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
-      p->kstack = va;
+      // char *pa = kalloc();
+      // if(pa == 0)
+      //   panic("kalloc");
+      // uint64 va = KSTACK((int) (p - proc));
+      // kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+      // p->kstack = va;
+
   }
   kvminithart();
 }
@@ -120,6 +121,21 @@ found:
     release(&p->lock);
     return 0;
   }
+    // Create a kernel page table for this process.
+  p->kernelpt = proc_kpt_init();
+  if(p->kernelpt == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+   // Allocate a page for the process's kernel stack and map it
+  // in the process's kernel page table.
+  char *pa = kalloc();
+  if(pa == 0)
+    panic("kalloc");
+  uint64 va = KSTACK((int)(p - proc));
+  uvmmap(p->kernelpt, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+  p->kstack = va;
 
   // Set up new context to start executing at forkret,
   // which returns to user space.
@@ -133,6 +149,21 @@ found:
 // free a proc structure and the data hanging from it,
 // including user pages.
 // p->lock must be held.
+void
+proc_freekernelpt(pagetable_t kernelpt)
+{
+  for(int i = 0; i < 512; i++){
+    pte_t pte = kernelpt[i];
+    if(pte & PTE_V){
+      kernelpt[i] = 0;
+      if((pte & (PTE_R|PTE_W|PTE_X)) == 0){
+        uint64 child = PTE2PA(pte);
+        proc_freekernelpt((pagetable_t)child);
+      }
+    }
+  }
+  kfree((void*)kernelpt);
+}
 static void
 freeproc(struct proc *p)
 {
@@ -142,6 +173,15 @@ freeproc(struct proc *p)
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+
+    if(p->kstack) {
+    uvmunmap(p->kernelpt, p->kstack, 1, 1);
+    p->kstack = 0;
+  }
+  if(p->kernelpt)
+    proc_freekernelpt(p->kernelpt);
+  p->kernelpt = 0;
+
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;
@@ -473,10 +513,15 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        // Switch to this process's kernel page table.
+        proc_inithart(p->kernelpt);
         swtch(&c->context, &p->context);
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.
+        // Switch back to the global kernel page table.
+        kvminithart();
+
         c->proc = 0;
 
         found = 1;
