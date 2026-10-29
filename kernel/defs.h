@@ -158,7 +158,11 @@ void            uartputc(int);
 void            uartputc_sync(int);
 int             uartgetc(void);
 
+// vmcopyin.c
+int             copyin_new(pagetable_t, char *, uint64, uint64);
+int             copyinstr_new(pagetable_t, char *, uint64, uint64);
 // vm.c
+void            u2kvmcopy(pagetable_t, pagetable_t, uint64, uint64);
 void            proc_inithart(pagetable_t);
 pagetable_t     proc_kpt_init(void);
 void            uvmmap(pagetable_t, uint64, uint64, uint64, int);

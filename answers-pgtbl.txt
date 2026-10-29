@@ -1,0 +1,27 @@
+Q1: Explain the output of vmprint.
+
+The root page table is at 0x87f6e000. Entry 0 and entry 255 are valid.
+
+Entry 0 covers the user address space:
+- Level-3 index 0 maps virtual page 0, which contains init's code/data.
+- Level-3 index 1 is the guard page. Its PTE_U bit is cleared by uvmclear(),
+  so user mode cannot read or write it; any access causes a page fault.
+- Level-3 index 2 is init's user stack.
+
+Entry 255 covers the high (kernel) addresses:
+- Level-3 index 510 maps the trampoline code page.
+- Level-3 index 511 maps the trapframe page, which saves user registers.
+
+So page 0 is init's text/data, page 2 is the user stack, and page 1 is an
+inaccessible guard page.
+
+Q2: Why is the third test srcva + len < srcva necessary in copyin_new()?
+
+It detects unsigned integer overflow in srcva + len. Without it, a huge len
+could wrap around, pass the first two bounds checks, and make memmove read
+from an attacker-controlled address.
+
+Example: p->sz = 0x1000, srcva = 0x800, len = 0xFFFFFFFFFFFFFFFF.
+- srcva < p->sz                -> 0x800 < 0x1000, first test false
+- srcva + len = 0x7FF          -> 0x7FF < 0x1000, second test false
+- but 0x7FF < 0x800            -> third test true, so copyin returns -1
