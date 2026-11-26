@@ -103,4 +103,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  int alarm_interval;        // 报警间隔（tick 数）
+  uint64 alarm_handler;      // 用户处理函数地址
+  int alarm_ticks;           // 距上次报警经过的 tick
 };
