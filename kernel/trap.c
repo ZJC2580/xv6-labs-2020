@@ -77,8 +77,18 @@ usertrap(void)
     exit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+    // give up the CPU if this is a timer interrupt.
+  if(which_dev == 2){
+    if(p->alarm_interval != 0 && p->alarm_on == 0 &&
+       ++p->alarm_ticks == p->alarm_interval){
+      // 先存现场，再改 epc —— 顺序不能反
+      memmove(p->alarm_tf, p->trapframe, sizeof(struct trapframe));
+      p->trapframe->epc = p->alarm_handler;
+      p->alarm_ticks = 0;
+      p->alarm_on = 1;
+    }
     yield();
+  }
 
   usertrapret();
 }

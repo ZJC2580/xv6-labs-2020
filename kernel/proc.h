@@ -106,4 +106,6 @@ struct proc {
   int alarm_interval;        // 报警间隔（tick 数）
   uint64 alarm_handler;      // 用户处理函数地址
   int alarm_ticks;           // 距上次报警经过的 tick
+  struct trapframe *alarm_tf;   // 保存被打断时的现场
+  int alarm_on;                 // 正在执行 handler？
 };
