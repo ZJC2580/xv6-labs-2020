@@ -63,6 +63,8 @@ void            ramdiskrw(struct buf*);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+int   krefcnt(void*);
+int   kaddrefcnt(void*);
 
 // log.c
 void            initlog(int, struct superblock*);
