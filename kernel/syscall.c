@@ -68,6 +68,23 @@ int
 argaddr(int n, uint64 *ip)
 {
   *ip = argraw(n);
+
+  struct proc *p = myproc();
+  if(walkaddr(p->pagetable, *ip) == 0){
+    if(*ip > PGROUNDUP(p->trapframe->sp) - 1 && *ip < p->sz){
+      char *mem = kalloc();
+      if(mem == 0)
+        return -1;
+      memset(mem, 0, PGSIZE);
+      if(mappages(p->pagetable, PGROUNDDOWN(*ip), PGSIZE,
+                  (uint64)mem, PTE_R|PTE_W|PTE_X|PTE_U) != 0){
+        kfree(mem);
+        return -1;
+      }
+    } else {
+      return -1;
+    }
+  }
   return 0;
 }
 
