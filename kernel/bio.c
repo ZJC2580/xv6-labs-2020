@@ -76,55 +76,78 @@ bget(uint dev, uint blockno)
 {
   struct buf *b, *victim;
   int bid = HASH(blockno);
-  int vbid, i;
+  int i, j;
 
-  acquire(&bcache.lock);
-
-  // 1. 只在目标桶里找
+  // 1. 快路径：只锁目标桶
+  acquire(&bcache.bucket[bid].lock);
   for(b = bcache.bucket[bid].head.next; b != &bcache.bucket[bid].head; b = b->next){
     if(b->dev == dev && b->blockno == blockno){
       b->refcnt++;
       buptime(b);
+      release(&bcache.bucket[bid].lock);
+      acquiresleep(&b->lock);
+      return b;
+    }
+  }
+  release(&bcache.bucket[bid].lock);
+
+  // 2. 慢路径：未命中，拿全局回收锁
+  acquire(&bcache.lock);
+  acquire(&bcache.bucket[bid].lock);
+
+  // 重扫！放桶锁到拿全局锁之间，别人可能已经插入了同一块
+  for(b = bcache.bucket[bid].head.next; b != &bcache.bucket[bid].head; b = b->next){
+    if(b->dev == dev && b->blockno == blockno){
+      b->refcnt++;
+      buptime(b);
+      release(&bcache.bucket[bid].lock);
       release(&bcache.lock);
       acquiresleep(&b->lock);
       return b;
     }
   }
+  release(&bcache.bucket[bid].lock);
 
-  // 2. 所有桶里挑 refcnt==0 且 timestamp 最小的
-  victim = 0;
-  vbid = -1;
+  // 3. 找 victim：一次只拿一个桶的锁
   for(i = 0; i < NBUCKET; i++){
-    for(b = bcache.bucket[i].head.next; b != &bcache.bucket[i].head; b = b->next){
-      if(b->refcnt == 0 && (victim == 0 || b->timestamp < victim->timestamp)){
+    j = (bid + i) % NBUCKET;
+    acquire(&bcache.bucket[j].lock);
+
+    victim = 0;
+    for(b = bcache.bucket[j].head.next; b != &bcache.bucket[j].head; b = b->next){
+      if(b->refcnt == 0 && (victim == 0 || b->timestamp < victim->timestamp))
         victim = b;
-        vbid = i;
-      }
     }
+
+    if(victim){
+      // 从桶 j 摘下
+      victim->prev->next = victim->next;
+      victim->next->prev = victim->prev;
+      release(&bcache.bucket[j].lock);
+
+      // 挂到目标桶并填字段
+      acquire(&bcache.bucket[bid].lock);
+      victim->next = bcache.bucket[bid].head.next;
+      victim->prev = &bcache.bucket[bid].head;
+      bcache.bucket[bid].head.next->prev = victim;
+      bcache.bucket[bid].head.next = victim;
+
+      victim->dev = dev;
+      victim->blockno = blockno;
+      victim->valid = 0;
+      victim->refcnt = 1;
+      buptime(victim);
+
+      release(&bcache.bucket[bid].lock);
+      release(&bcache.lock);
+      acquiresleep(&victim->lock);
+      return victim;
+    }
+
+    release(&bcache.bucket[j].lock);
   }
-  if(victim == 0)
-    panic("bget: no buffers");
 
-  // 3. 从原桶摘下，挂到目标桶的头上
-  if(vbid != bid){
-    victim->prev->next = victim->next;
-    victim->next->prev = victim->prev;
-    victim->next = bcache.bucket[bid].head.next;
-    victim->prev = &bcache.bucket[bid].head;
-    bcache.bucket[bid].head.next->prev = victim;
-    bcache.bucket[bid].head.next = victim;
-  }
-
-  // 4. 填字段
-  victim->dev = dev;
-  victim->blockno = blockno;
-  victim->valid = 0;
-  victim->refcnt = 1;
-  buptime(victim);
-
-  release(&bcache.lock);
-  acquiresleep(&victim->lock);
-  return victim;
+  panic("bget: no buffers");
 }
 
 // Return a locked buf with the contents of the indicated block.
@@ -155,29 +178,34 @@ bwrite(struct buf *b)
 void
 brelse(struct buf *b)
 {
+  int bid;
+
   if(!holdingsleep(&b->lock))
     panic("brelse");
 
   releasesleep(&b->lock);
 
-  acquire(&bcache.lock);
+  bid = HASH(b->blockno);          // refcnt>0，blockno 不会变
+  acquire(&bcache.bucket[bid].lock);
   b->refcnt--;
   buptime(b);
-  release(&bcache.lock);
+  release(&bcache.bucket[bid].lock);
 }
 
 void
 bpin(struct buf *b) {
-  acquire(&bcache.lock);
+  int bid = HASH(b->blockno);
+  acquire(&bcache.bucket[bid].lock);
   b->refcnt++;
-  release(&bcache.lock);
+  release(&bcache.bucket[bid].lock);
 }
 
 void
 bunpin(struct buf *b) {
-  acquire(&bcache.lock);
+  int bid = HASH(b->blockno);
+  acquire(&bcache.bucket[bid].lock);
   b->refcnt--;
-  release(&bcache.lock);
+  release(&bcache.bucket[bid].lock);
 }
 
 
