@@ -30,7 +30,23 @@ barrier()
   // Block until all threads have called barrier() and
   // then increment bstate.round.
   //
-  
+  pthread_mutex_lock(&bstate.barrier_mutex);
+
+  int round = bstate.round;        // 记住自己进的是哪一轮
+  bstate.nthread++;
+
+  if (bstate.nthread == nthread) {
+    // 我是最后一个到的：本轮结束，放行所有人
+    bstate.nthread = 0;
+    bstate.round++;
+    pthread_cond_broadcast(&bstate.barrier_cond);
+  } else {
+    // 还没到齐：睡到轮次变化为止
+    while (round == bstate.round)
+      pthread_cond_wait(&bstate.barrier_cond, &bstate.barrier_mutex);
+  }
+
+  pthread_mutex_unlock(&bstate.barrier_mutex);
 }
 
 static void *
