@@ -484,3 +484,142 @@ sys_pipe(void)
   }
   return 0;
 }
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int length, prot, flags, offset;
+  struct file *f;
+  struct proc *p = myproc();
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0 ||
+     argint(2, &prot) < 0 || argint(3, &flags) < 0 ||
+     argfd(4, 0, &f) < 0 || argint(5, &offset) < 0)
+    return -1;
+
+  if(addr != 0 || offset != 0 || length <= 0)
+    return -1;
+  if(flags != MAP_SHARED && flags != MAP_PRIVATE)
+    return -1;
+  if((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
+    return -1;
+
+  // 只有共享、可写、文件本身不可写时才拒绝；
+  // MAP_PRIVATE + PROT_WRITE 允许映射只读 fd。
+  if(flags == MAP_SHARED && (prot & PROT_WRITE) && !f->writable)
+    return -1;
+
+  uint64 start = PGROUNDUP(p->sz);
+  uint64 len = PGROUNDUP((uint64)length);
+  if(start >= MAXVA || len > MAXVA - start)
+    return -1;
+
+  for(int i = 0; i < NVMA; i++){
+    if(!p->vma[i].used){
+      p->vma[i].used = 1;
+      p->vma[i].addr = start;
+      p->vma[i].len = len;
+      p->vma[i].prot = prot;
+      p->vma[i].flags = flags;
+      p->vma[i].file = f;
+      p->vma[i].offset = offset;
+
+      filedup(f);          // 防止 close(fd) 后 file 结构消失
+      p->sz = start + len;
+      return start;
+    }
+  }
+
+  return -1;
+}
+// 把 [addr, addr+len) 中已经 fault 过的页写回文件。
+// 必须用 writei 的显式 offset，不能用 filewrite 的 f->off。
+int
+vma_writeback(int idx, uint64 addr, uint64 len)
+{
+  struct proc *p = myproc();
+  struct vma *v = &p->vma[idx];
+  struct file *f = v->file;
+  uint64 end = addr + len;
+
+  if(!v->used)
+    return -1;
+
+  for(uint64 a = addr; a < end; a += PGSIZE){
+    // 没 fault 过的页不写回，避免 copyin 到未映射地址
+    if(walkaddr(p->pagetable, a) == 0)
+      continue;
+
+    uint64 n = end - a;
+    if(n > PGSIZE)
+      n = PGSIZE;
+
+    begin_op();
+    ilock(f->ip);
+    int r = writei(f->ip, 1, a,
+                   (uint)(v->offset + (a - v->addr)), (uint)n);
+    iunlock(f->ip);
+    end_op();
+
+    if(r != (int)n)
+      return -1;
+  }
+
+  return 0;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int length;
+  struct proc *p = myproc();
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0)
+    return -1;
+  if(length <= 0)
+    return -1;
+
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vma[i];
+    if(!v->used)
+      continue;
+
+    uint64 start = v->addr;
+    uint64 end = v->addr + v->len;
+
+    // 地址必须落在这个 VMA 内
+    if(addr < start || addr >= end)
+      continue;
+    if((uint64)length > end - addr)
+      continue;
+
+    // 本 lab 只允许：从头部切、从尾部切、整段
+    if(addr != start && addr + length != end)
+      return -1;
+
+    // 共享、可写的映射，先写回文件，再拆页表
+    if(v->flags == MAP_SHARED && (v->prot & PROT_WRITE)){
+      if(vma_writeback(i, addr, length) < 0)
+        return -1;
+    }
+
+    uvmunmap(p->pagetable, addr,
+             PGROUNDUP((uint64)length) / PGSIZE, 1);
+
+    if(addr == start){
+      v->addr += length;
+      v->offset += length;
+    }
+    v->len -= length;
+
+    if(v->len == 0){
+      fileclose(v->file);
+      v->used = 0;
+    }
+
+    return 0;
+  }
+
+  return -1;
+}

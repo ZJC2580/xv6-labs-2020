@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fcntl.h"
 
 struct cpu cpus[NCPU];
 
@@ -133,7 +134,7 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
-
+  memset(&p->vma, 0, sizeof(p->vma));
   return p;
 }
 
@@ -284,6 +285,14 @@ fork(void)
 
   np->parent = p;
 
+    // 子进程继承 mmap 的 VMA，并增加文件引用计数
+  for(i = 0; i < NVMA; i++){
+    if(p->vma[i].used){
+      np->vma[i] = p->vma[i];
+      filedup(np->vma[i].file);
+    }
+  }
+
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
@@ -350,6 +359,19 @@ exit(int status)
       struct file *f = p->ofile[fd];
       fileclose(f);
       p->ofile[fd] = 0;
+    }
+  }
+    // 进程退出时，像 munmap 一样清理所有 VMA
+  for(int i = 0; i < NVMA; i++){
+    if(p->vma[i].used){
+      if(p->vma[i].flags == MAP_SHARED &&
+         (p->vma[i].prot & PROT_WRITE))
+        vma_writeback(i, p->vma[i].addr, p->vma[i].len);
+
+      uvmunmap(p->pagetable, p->vma[i].addr,
+               PGROUNDUP(p->vma[i].len) / PGSIZE, 1);
+      fileclose(p->vma[i].file);
+      p->vma[i].used = 0;
     }
   }
 

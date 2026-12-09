@@ -5,6 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 struct spinlock tickslock;
 uint ticks;
@@ -33,6 +37,67 @@ trapinithart(void)
 // handle an interrupt, exception, or system call from user space.
 // called from trampoline.S
 //
+static int
+mmap_handler(uint64 va, int cause)
+{
+  struct proc *p = myproc();
+  struct vma *v = 0;
+  uint64 a = PGROUNDDOWN(va);
+
+  // 找到这个缺页地址属于哪个 VMA
+  for(int i = 0; i < NVMA; i++){
+    if(p->vma[i].used && a >= p->vma[i].addr &&
+       a < p->vma[i].addr + p->vma[i].len){
+      v = &p->vma[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;
+
+  // load fault 要可读，store fault 要可写
+  if(cause == 13 && (v->prot & PROT_READ) == 0)
+    return -1;
+  if(cause == 15 && (v->prot & PROT_WRITE) == 0)
+    return -1;
+
+  // 已经映射过就直接成功，避免 mappages: remap
+  if(walkaddr(p->pagetable, a) != 0)
+    return 0;
+
+  char *mem = kalloc();
+  if(mem == 0)
+    return -1;
+  memset(mem, 0, PGSIZE);
+
+  // 文件内偏移 = VMA 的文件偏移 + 页在 VMA 内的偏移
+  uint64 off = v->offset + (a - v->addr);
+  ilock(v->file->ip);
+  int n = readi(v->file->ip, 0, (uint64)mem, (uint)off, PGSIZE);
+  iunlock(v->file->ip);
+
+  // readi 返回 0 表示这一页完全在 EOF 之后，页已经清零，照常映射；
+  // 只有 < 0 才是真错误。
+  if(n < 0){
+    kfree(mem);
+    return -1;
+  }
+
+  int flags = PTE_U;
+  if(v->prot & PROT_READ)
+    flags |= PTE_R;
+  if(v->prot & PROT_WRITE)
+    flags |= PTE_W;
+  if(v->prot & PROT_EXEC)
+    flags |= PTE_X;
+
+  if(mappages(p->pagetable, a, PGSIZE, (uint64)mem, flags) != 0){
+    kfree(mem);
+    return -1;
+  }
+
+  return 0;
+}
 void
 usertrap(void)
 {
@@ -65,6 +130,9 @@ usertrap(void)
     intr_on();
 
     syscall();
+  } else if(r_scause() == 13 || r_scause() == 15){
+    if(mmap_handler(r_stval(), r_scause()) < 0)
+      p->killed = 1;
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {

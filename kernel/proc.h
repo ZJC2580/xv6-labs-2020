@@ -81,6 +81,17 @@ struct trapframe {
 };
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
+#define NVMA 16
+
+struct vma {
+  int used;            // 表项是否占用
+  uint64 addr;         // 映射起始虚拟地址
+  uint64 len;          // 映射长度（按页向上取整）
+  int prot;            // PROT_READ / PROT_WRITE
+  int flags;           // MAP_SHARED / MAP_PRIVATE
+  struct file *file;   // mmap 时 filedup 的文件
+  uint64 offset;       // 文件内偏移，本 lab 恒为 0
+};
 
 // Per-process state
 struct proc {
@@ -103,4 +114,5 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  struct vma vma[NVMA];
 };
